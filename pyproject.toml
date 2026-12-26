@@ -1,2 +1,17 @@
+[project]
+name = "cashflow-bot"
+version = "1.0.0"
+description = "Multi-user Telegram personal finance bot powered by Gemini AI and Neon PostgreSQL"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "google-genai>=1.0.0",
+    "psycopg[binary]>=3.2.0",
+    "pydantic>=2.0.0",
+    "python-dotenv>=1.0.0",
+    "python-telegram-bot>=21.0",
+    "tzdata>=2024.1",
+]
+
 [tool.vercel]
 entrypoint = "api.webhook:app"
