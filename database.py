@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from contextlib import contextmanager
 from typing import Any, Iterator
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 try:
     import psycopg
@@ -16,11 +18,24 @@ except ImportError:  # pragma: no cover - ditangani saat DATABASE_URL dipakai ta
 
 
 def get_database_url(database_url: str | None = None) -> str:
-    """Mengembalikan connection string PostgreSQL dari argumen atau env DATABASE_URL."""
+    """Mengembalikan connection string PostgreSQL yang siap untuk Neon & serverless."""
     url = database_url if database_url is not None else os.getenv("DATABASE_URL", "")
     url = url.strip()
+    if not url:
+        return ""
+
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://") :]
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    query_params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+
+    # Neon mewajibkan TLS; tambahkan sslmode=require otomatis jika belum ada untuk host remote
+    if host and host not in ("localhost", "127.0.0.1", "::1") and "sslmode" not in query_params:
+        query_params["sslmode"] = "require"
+        url = urlunparse(parsed._replace(query=urlencode(query_params)))
+
     return url
 
 
@@ -33,7 +48,13 @@ def is_postgres(db_path: str | None = None, database_url: str | None = None) -> 
     """Menentukan apakah koneksi menggunakan PostgreSQL (Neon) atau fallback SQLite."""
     if db_path is not None:
         return False
-    return bool(get_database_url(database_url))
+    if get_database_url(database_url):
+        return True
+    if os.getenv("VERCEL"):
+        raise RuntimeError(
+            "DATABASE_URL wajib diatur di Environment Variables Vercel untuk menggunakan PostgreSQL Neon."
+        )
+    return False
 
 
 def get_backend_description(db_path: str | None = None, database_url: str | None = None) -> str:
@@ -60,7 +81,7 @@ def _get_sqlite_connection(db_path: str | None = None) -> Iterator[sqlite3.Conne
 
 @contextmanager
 def _get_pg_connection(database_url: str | None = None) -> Iterator[Any]:
-    """Membuka koneksi PostgreSQL (Neon) yang aman untuk pooled/direct & scale-to-zero."""
+    """Membuka dan menutup koneksi PostgreSQL (Neon) secara aman untuk serverless & cold start."""
     if psycopg is None or dict_row is None:
         raise RuntimeError(
             "Library 'psycopg[binary]' belum terinstal. Jalankan: pip install psycopg[binary]"
@@ -70,21 +91,43 @@ def _get_pg_connection(database_url: str | None = None) -> Iterator[Any]:
     if not url:
         raise ValueError("DATABASE_URL kosong atau belum diatur.")
 
-    # prepare_threshold=None mencegah error prepared statement pada Neon PgBouncer (-pooler)
-    conn = psycopg.connect(
-        url,
-        row_factory=dict_row,
-        connect_timeout=15,
-        prepare_threshold=None,
-    )
+    # Buka koneksi baru per operasi dengan retry ringan untuk cold start Neon scale-to-zero
+    # dan prepare_threshold=None agar aman di Neon PgBouncer (-pooler).
+    conn = None
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            conn = psycopg.connect(
+                url,
+                row_factory=dict_row,
+                connect_timeout=30,
+                prepare_threshold=None,
+            )
+            break
+        except psycopg.OperationalError as exc:
+            last_error = exc
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+            raise
+
+    if conn is None:  # pragma: no cover - defensive guard
+        raise last_error or RuntimeError("Gagal membuka koneksi PostgreSQL.")
+
     try:
         yield conn
         conn.commit()
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         raise
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def init_db(db_path: str | None = None, database_url: str | None = None) -> None:

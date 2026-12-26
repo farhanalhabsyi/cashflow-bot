@@ -348,8 +348,23 @@ async def post_init(application: Application) -> None:
     )
 
 
+def build_application(token: str, register_commands: bool = False) -> Application:
+    """Membangun instance Application python-telegram-bot dengan semua handler Cashflow."""
+    builder = Application.builder().token(token)
+    if register_commands:
+        builder = builder.post_init(post_init)
+
+    application = builder.build()
+    application.add_handler(CommandHandler("start", start_command))
+    application.add_handler(CommandHandler("rekap", rekap_command))
+    application.add_handler(CommandHandler("hapus", hapus_command))
+    application.add_handler(MessageHandler(filters.PHOTO, handle_photo_message))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_message))
+    return application
+
+
 def main() -> None:
-    """Menjalankan Bot Telegram Cashflow beserta HTTP health-check server."""
+    """Menjalankan Bot Telegram Cashflow beserta HTTP health-check server (mode lokal/Render)."""
     telegram_token = os.getenv("TELEGRAM_BOT_TOKEN")
     gemini_api_key = os.getenv("GEMINI_API_KEY")
 
@@ -366,19 +381,7 @@ def main() -> None:
     logger.info("Database siap digunakan: %s.", database.get_backend_description())
 
     health_server = start_health_server()
-
-    application = (
-        Application.builder()
-        .token(telegram_token)
-        .post_init(post_init)
-        .build()
-    )
-
-    application.add_handler(CommandHandler("start", start_command))
-    application.add_handler(CommandHandler("rekap", rekap_command))
-    application.add_handler(CommandHandler("hapus", hapus_command))
-    application.add_handler(MessageHandler(filters.PHOTO, handle_photo_message))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_message))
+    application = build_application(telegram_token, register_commands=True)
 
     logger.info("Bot Cashflow berjalan. Tekan Ctrl+C untuk berhenti.")
     try:
